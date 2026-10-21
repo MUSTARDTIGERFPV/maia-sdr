@@ -69,6 +69,7 @@ switch -glob -- $project_name {
     }
     "plutoskyr2" {
        set lvds "lvds"
+       set txcs8 "txcs8"
        set txfir "txfir"
        set dac_dds "dac_dds"
        set dvb "dvb"
@@ -112,3 +113,5 @@ if {[info exists dvb]} { source $::tezuka_hdl_dir/common/dvb.tcl }
 if {[info exists xo_corrector]} { source $::tezuka_hdl_dir/boards/$project_name/xo_corrector.tcl }
 if {[info exists spiquad]} { source $::tezuka_hdl_dir/common/spiquad.tcl }
 if {[info exists i2c1emio]} { source $::tezuka_hdl_dir/common/i2c1emio.tcl }
+# last: TX packed int8, after dvb / txfir
+if {[info exists txcs8]} { source $::tezuka_hdl_dir/common/tx_cs8.tcl }
