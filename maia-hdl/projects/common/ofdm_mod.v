@@ -69,7 +69,7 @@ module ofdm_mod (
     reg [13:0] t_base [0:15];
     reg [3:0]  t_log2n [0:15];
     reg [11:0] t_cp [0:15];
-    reg [4:0]  shift;
+    reg [4:0]  shift = 5'd0;           // CFG sets it; flip-flops power up at 0 anyway
 
     // ------------------------------------------------------------ command parser
     localparam P_HDR = 0, P_LUT = 1, P_TPL1 = 2, P_TPL = 3, P_CFG1 = 4, P_SYM1 = 5, P_SYMW = 6, P_SYM = 7, P_ALIGN = 8;
@@ -220,8 +220,10 @@ module ofdm_mod (
                 a_base <= t_base[jq_tpl[jq_r]];
                 a_n <= 13'd1 << t_log2n[jq_tpl[jq_r]];
                 a_m <= 13'd0;
-                // xfft config: NFFT [4:0], CP_LEN [19:8], FWD_INV [24] = 0 (inverse)
-                fft_cfg_tdata <= {7'd0, 1'b0, 4'd0, t_cp[jq_tpl[jq_r]], 3'd0, 1'b0, t_log2n[jq_tpl[jq_r]]};
+                // xfft config: NFFT [4:0], CP_LEN [19:8], FWD_INV [24] = 0 (inverse). The core reads CP_LEN as a
+                // 12-bit field (NFFT_MAX = 4096) and, for a smaller run-time N, uses only its top log2(N) bits:
+                // the prefix length goes in shifted left by 12 - log2(N) (found in simulation: 32 gave 8 at N = 1024)
+                fft_cfg_tdata <= {7'd0, 1'b0, 4'd0, t_cp[jq_tpl[jq_r]] << (4'd12 - t_log2n[jq_tpl[jq_r]]), 3'd0, 1'b0, t_log2n[jq_tpl[jq_r]]};
                 fft_cfg_tvalid <= 1'b1;
                 as <= A_CFG;
             end
