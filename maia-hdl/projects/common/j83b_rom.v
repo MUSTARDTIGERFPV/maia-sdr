@@ -723,7 +723,7 @@ module j83b_label_inv(input [7:0] lab, output reg [7:0] kk);
 endmodule
 
 // RRC x4 interpolator taps
-module j83b_rrc_coef(input [6:0] a, output reg signed [17:0] q);
+module j83b_rrc_coef(input [7:0] a, output reg signed [17:0] q);
     always @* case (a)
     8'd0: q = 18'sd42;
     8'd1: q = 18'sd127;
