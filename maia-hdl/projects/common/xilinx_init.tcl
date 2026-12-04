@@ -26,6 +26,10 @@ add_files -norecurse  $::tezuka_hdl_dir/common/tx_cs8_unpack.v
 add_files -norecurse  $::tezuka_hdl_dir/common/ofdm_mod.v
 add_files -norecurse  $::tezuka_hdl_dir/common/lte_ul.v
 add_files -norecurse  $::tezuka_hdl_dir/common/lte_cos_rom.v
+add_files -norecurse  $::tezuka_hdl_dir/common/j83b_mod.v
+add_files -norecurse  $::tezuka_hdl_dir/common/j83b_rom.v
+add_files -norecurse  $::tezuka_hdl_dir/common/us_capture.v
+add_files -norecurse -fileset constrs_1 $::tezuka_hdl_dir/common/docsis.xdc
 add_files -norecurse  $::tezuka_hdl_dir/common/cs12_sync_frame.v
 add_files -norecurse  $::tezuka_hdl_dir/boards/fishball7020/vcxo_ctrl.v
 add_files -norecurse  $::tezuka_hdl_dir/common/mux_enable.v

@@ -72,6 +72,7 @@ switch -glob -- $project_name {
        set txcs8 "txcs8"
        set ofdm "ofdm"
        set lte "lte"
+set docsis "docsis"
        set txfir "txfir"
        set dac_dds "dac_dds"
        set dvb "dvb"
@@ -120,4 +121,6 @@ if {[info exists ofdm]} { source $::tezuka_hdl_dir/common/ofdm.tcl }
 # LTE fronthaul uplink, after ofdm (uses ofdm_mod_0)
 if {[info exists lte]} { source $::tezuka_hdl_dir/common/lte.tcl }
 # last: TX packed int8, after dvb / txfir
+# PlutoSky CMTS (J.83B modulator + DOCSIS upstream), after dvb / ofdm / lte, before tx_cs8
+if {[info exists docsis]} { source $::tezuka_hdl_dir/common/docsis.tcl }
 if {[info exists txcs8]} { source $::tezuka_hdl_dir/common/tx_cs8.tcl }
