@@ -1,0 +1,21 @@
+// tezuka_slot: idle values for the optional (maia) socket outputs, for modules that do not use them.
+  assign m_iq_data = 32'd0;
+  assign m_iq_valid = 1'b0;
+  assign m_axi0_awid = 6'd0;   assign m_axi0_awaddr = 32'd0; assign m_axi0_awlen = 4'd0;   assign m_axi0_awsize = 3'd3;
+  assign m_axi0_awburst = 2'd1; assign m_axi0_awlock = 2'd0;  assign m_axi0_awcache = 4'd3; assign m_axi0_awprot = 3'd0;
+  assign m_axi0_awqos = 4'd0;  assign m_axi0_awvalid = 1'b0;
+  assign m_axi0_wid = 6'd0;    assign m_axi0_wdata = 64'd0;  assign m_axi0_wstrb = 8'd0;   assign m_axi0_wlast = 1'b0;
+  assign m_axi0_wvalid = 1'b0; assign m_axi0_bready = 1'b1;
+  assign m_axi0_arid = 6'd0;   assign m_axi0_araddr = 32'd0; assign m_axi0_arlen = 4'd0;   assign m_axi0_arsize = 3'd3;
+  assign m_axi0_arburst = 2'd1; assign m_axi0_arlock = 2'd0;  assign m_axi0_arcache = 4'd3; assign m_axi0_arprot = 3'd0;
+  assign m_axi0_arqos = 4'd0;  assign m_axi0_arvalid = 1'b0; assign m_axi0_rready = 1'b1;
+  assign m_axi1_awid = 6'd0;   assign m_axi1_awaddr = 32'd0; assign m_axi1_awlen = 4'd0;   assign m_axi1_awsize = 3'd3;
+  assign m_axi1_awburst = 2'd1; assign m_axi1_awlock = 2'd0;  assign m_axi1_awcache = 4'd3; assign m_axi1_awprot = 3'd0;
+  assign m_axi1_awqos = 4'd0;  assign m_axi1_awvalid = 1'b0;
+  assign m_axi1_wid = 6'd0;    assign m_axi1_wdata = 64'd0;  assign m_axi1_wstrb = 8'd0;   assign m_axi1_wlast = 1'b0;
+  assign m_axi1_wvalid = 1'b0; assign m_axi1_bready = 1'b1;
+  assign m_axi1_arid = 6'd0;   assign m_axi1_araddr = 32'd0; assign m_axi1_arlen = 4'd0;   assign m_axi1_arsize = 3'd3;
+  assign m_axi1_arburst = 2'd1; assign m_axi1_arlock = 2'd0;  assign m_axi1_arcache = 4'd3; assign m_axi1_arprot = 3'd0;
+  assign m_axi1_arqos = 4'd0;  assign m_axi1_arvalid = 1'b0; assign m_axi1_rready = 1'b1;
+  assign irq = 1'b0;
+  assign ctrl_in = 3'd0;
