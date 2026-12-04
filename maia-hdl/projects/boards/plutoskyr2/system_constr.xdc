@@ -240,3 +240,6 @@ set_false_path -to \
     [get_cells {i_system_wrapper/system_i/myiqburst/inst/reg_cdc/request_sync/ff_sync/stage0_reg}]
 set_false_path -to \
     [get_cells {i_system_wrapper/system_i/myiqburst/inst/reg_cdc/response_sync/ff_sync/stage0_reg}]
+
+# LTE fronthaul: GPIO bit 10 -> lte_rx_mux (divclk) two-flop synchroniser
+set_false_path -to [get_cells -quiet -hier -filter {NAME =~ *lte_rx_mux_0/inst/en_s_reg[0]}]

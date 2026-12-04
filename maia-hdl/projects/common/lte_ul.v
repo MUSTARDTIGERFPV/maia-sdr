@@ -242,8 +242,13 @@ module lte_ul (
 
     // ------------------------------------------------------------ output side
     // record arbiter: FD (one per FFT frame), RAW (128-sample chunk), STAT (once per 10 subframes)
-    localparam O_IDLE = 0, O_FDH0 = 1, O_FDH1 = 2, O_FD = 3, O_RAWH0 = 4, O_RAWH1 = 5, O_RAW = 6, O_ST = 7;
+    // FD records are built by their own writer (fs) into fdq and go out whole: the FFT output, and with it the
+    // record, is paced by the ADC (the pipelined xfft unloads frame k while frame k+1 loads), so a record written
+    // straight to the output would hold it for a whole symbol and starve the raw chunks at 10 and 20 MHz.
+    localparam O_IDLE = 0, O_FDOUT = 1, O_RAWH0 = 4, O_RAWH1 = 5, O_RAW = 6, O_ST = 7;
+    localparam F_IDLE = 0, F_H0 = 1, F_H1 = 2, F_BIN = 3;
     reg  [2:0]  os;
+    reg  [1:0]  fs;
     reg  [3:0]  ocnt;
     reg  [6:0]  rcnt;
     wire [6:0]  m_beats_per_blk = f_m8 ? 7'd3 : 7'd6;
@@ -257,7 +262,7 @@ module lte_ul (
     // FD bin pipeline
     reg  [11:0] k;                     // FFT output bin
     reg  [11:0] kj;                    // post-rotation phase index (w*k*4096/N)
-    wire        fd_take = (os == O_FD) && fft_out_tvalid;   // no back-pressure inside a record (room checked)
+    wire        fd_take = (fs == F_BIN) && fft_out_tvalid;  // no back-pressure inside a record (room checked)
     assign fft_out_tready = fd_take;
     wire        k_sel = ((k >= {1'b0, f_dc}) && (k < {1'b0, f_dc} + {1'b0, nhalf})) || (k >= nfft - {1'b0, nhalf});
     // post rotation
@@ -296,9 +301,8 @@ module lte_ul (
     // k / kj counters: kj is the ROM address for the bin being taken this cycle
     wire [11:0] kstep = {4'd0, w} << (4'd12 - log2n);
     always @(posedge clk) begin
-        if (rst || tb_start || os != O_FD) begin
-            if (os != O_FD) begin k <= 12'd0; kj <= 12'd0; end
-            if (rst || tb_start) begin k <= 12'd0; kj <= 12'd0; end
+        if (rst || tb_start || fs != F_BIN) begin
+            k <= 12'd0; kj <= 12'd0;
         end else if (fd_take) begin
             k <= last_bin ? 12'd0 : k + 1'b1;
             kj <= last_bin ? 12'd0 : kj + kstep;
@@ -334,7 +338,7 @@ module lte_ul (
     wire [4:0]  blk_exp = (bl > mw1) ? bl - mw1 : 5'd0;
     wire        blk_done = q3_v && (bw_i == 4'd11);
     always @(posedge clk) begin
-        if (rst || tb_start || os == O_IDLE) begin
+        if (rst || tb_start || fs == F_IDLE) begin
             bw_bank <= 1'b0; bw_i <= 4'd0; bw_or <= 25'd0; blk_w <= 8'd0;
         end else if (q3_v) begin
             bk_re[{bw_bank, 4'd0} + bw_i] <= q3_re; bk_im[{bw_bank, 4'd0} + bw_i] <= q3_im;
@@ -371,7 +375,7 @@ module lte_ul (
     always @(posedge clk) begin
         pk_v <= 1'b0;
         r1_v <= 1'b0;
-        if (rst || tb_start || os == O_IDLE) begin
+        if (rst || tb_start || fs == F_IDLE) begin
             br_act <= 1'b0; br_bank <= 1'b0; br_i <= 4'd0; blk_r <= 8'd0; pk_n <= 2'd0;
         end else begin
             if (r1_v) begin
@@ -405,13 +409,74 @@ module lte_ul (
     // record emission
     reg  [15:0] beats_left;
     reg  [10:0] trl_i;
-    reg         trl_phase;
     reg  [31:0] fd_sf, fd_cnt;
     reg  [3:0]  fd_sym;
-    // FD first: the FFT must not be held off for long
-    assign fm_pop = (os == O_IDLE) && fdready && (room >= fd_beats[10:0] + 11'd4);
-    wire       raw_go = (os == O_IDLE) && !fm_pop && rawready && (room >= 11'd70);
-    wire       st_go = (os == O_IDLE) && !fm_pop && !raw_go && st_pend && (room >= 11'd8);
+    // fdq: FD records, built by the writer below, read out whole by the arbiter
+    localparam FDQ = 2048;
+    (* ram_style = "block" *) reg [63:0] fdq [0:FDQ-1];
+    reg  [10:0] fq_wa, fq_ra;
+    reg  [11:0] fq_n;                  // beats in fdq, complete records or not
+    reg  [2:0]  fd_full;               // complete records waiting
+    reg         fdq_we, fd_done_d;
+    reg  [63:0] fdq_wd;
+    wire [11:0] fd_len = fd_beats[11:0] + 12'd2;
+    wire        fdq_room = (FDQ - fq_n) >= ({1'b0, fd_len} + 13'd8);
+    assign fm_pop = (fs == F_IDLE) && fdready && fdq_room;
+    wire       fd_go = (os == O_IDLE) && (fd_full != 0) && (room >= fd_len[10:0] + 11'd4);
+    wire       raw_go = (os == O_IDLE) && !fd_go && rawready && (room >= 11'd70);
+    wire       st_go = (os == O_IDLE) && !fd_go && !raw_go && st_pend && (room >= 11'd8);
+    reg  [11:0] fo_left;               // beats of the record being copied out
+    reg         fo_v;
+    reg  [63:0] fo_d;
+    wire        fo_rd = (os == O_FDOUT) && (fo_left != 0);
+    always @(posedge clk) fo_d <= fdq[fq_ra];        // BRAM read: data for the address of the previous cycle
+    always @(posedge clk) if (fdq_we) fdq[fq_wa] <= fdq_wd;
+    always @(posedge clk) begin
+        if (rst || tb_start) begin
+            fq_wa <= 11'd0; fq_ra <= 11'd0; fq_n <= 12'd0; fd_full <= 3'd0; fo_v <= 1'b0;
+        end else begin
+            if (fdq_we) fq_wa <= fq_wa + 1'b1;
+            if (fo_rd) fq_ra <= fq_ra + 1'b1;
+            fq_n <= fq_n + fdq_we - fo_rd;
+            fo_v <= fo_rd;
+            fd_full <= fd_full + fd_done_d - fd_go;
+        end
+    end
+    // the writer: header, payload beats from the packer, exponent trailer
+    always @(posedge clk) begin
+        fdq_we <= 1'b0; fd_done_d <= 1'b0;
+        if (rst || tb_start) begin
+            fs <= F_IDLE; fm_rp <= 2'd0; e_fd <= 16'd0;
+        end else begin
+            case (fs)
+            F_IDLE: begin
+                if (fdready && !fdq_room) e_fd <= e_fd + 1'b1;
+                if (fm_pop) begin
+                    fd_sf <= fm_sf[fm_rp]; fd_sym <= fm_sym[fm_rp]; fd_cnt <= fm_cnt[fm_rp]; fm_rp <= fm_rp + 1'b1;
+                    fs <= F_H0;
+                end
+            end
+            F_H0: begin
+                fdq_wd <= {fd_sf, 8'hA5, 4'd1, fd_sym, fd_beats}; fdq_we <= 1'b1; fs <= F_H1;
+            end
+            F_H1: begin
+                // fmt[31:28] (0: 16-bit mantissas, 1: 8-bit), nre[27:16], [15:0] = 0
+                fdq_wd <= {fd_cnt, 3'd0, f_m8, 1'b0, nre, 16'd0}; fdq_we <= 1'b1; fs <= F_BIN;
+                beats_left <= fd_beats; trl_i <= 11'd0;
+            end
+            F_BIN: begin
+                if (pk_v) begin fdq_wd <= pk_out; fdq_we <= 1'b1; beats_left <= beats_left - 1'b1; end
+                else if (blk_r == nblk && !br_act && !r1_v && beats_left != 0) begin
+                    fdq_wd <= trl_word; fdq_we <= 1'b1; beats_left <= beats_left - 1'b1; trl_i <= trl_i + 1'b1;
+                end
+                if (beats_left == 0 && !q1_v && !q2_v && !q3_v && !br_act && !r1_v) begin
+                    fs <= F_IDLE; fd_done_d <= 1'b1;   // the last beat is written this cycle; readable next
+                end
+            end
+            default: fs <= F_IDLE;
+            endcase
+        end
+    end
     // exponent trailer beat trl_i: blocks 8*trl_i .. +7, one byte each, zero past the last block
     reg  [63:0] trl_word;
     integer tb;
@@ -423,37 +488,21 @@ module lte_ul (
     always @(posedge clk) begin
         m_axis_tvalid <= 1'b0;
         if (rst || tb_start) begin
-            os <= O_IDLE; fm_rp <= 2'd0; rm_rp <= 3'd0; rf_rp <= 9'd0; st_pend <= 1'b0; e_fd <= 16'd0;
+            os <= O_IDLE; rm_rp <= 3'd0; rf_rp <= 9'd0; st_pend <= 1'b0;
         end else begin
             // status once per 10 subframes, snapshot at subframe 0
             if (smp && sf_first && sf10 == 4'd0) begin st_pend <= 1'b1; st_sf <= sf_cnt; st_cnt <= rx_cnt; end
             case (os)
             O_IDLE: begin
-                if (fdready && !(room >= fd_beats[10:0] + 11'd4)) e_fd <= e_fd + 1'b1;
-                if (fm_pop) begin
-                    fd_sf <= fm_sf[fm_rp]; fd_sym <= fm_sym[fm_rp]; fd_cnt <= fm_cnt[fm_rp]; fm_rp <= fm_rp + 1'b1;
-                    os <= O_FDH0;
-                end else if (raw_go) os <= O_RAWH0;
+                if (fd_go) begin os <= O_FDOUT; fo_left <= fd_len; end
+                else if (raw_go) os <= O_RAWH0;
                 else if (st_go) os <= O_ST;
             end
-            O_FDH0: begin
-                m_axis_tdata <= {fd_sf, 8'hA5, 4'd1, fd_sym, fd_beats};
-                m_axis_tvalid <= 1'b1; os <= O_FDH1;
-            end
-            O_FDH1: begin
-                // fmt[31:28] (0: 16-bit mantissas, 1: 8-bit), nre[27:16], exponent bias / flags [15:0] = 0
-                m_axis_tdata <= {fd_cnt, 3'd0, f_m8, 1'b0, nre, 16'd0};
-                m_axis_tvalid <= 1'b1; os <= O_FD;
-                beats_left <= fd_beats; trl_i <= 11'd0; trl_phase <= 1'b0;
-            end
-            O_FD: begin
-                // payload beats from the packer, then the exponent trailer once every block is out
-                if (pk_v) begin m_axis_tdata <= pk_out; m_axis_tvalid <= 1'b1; beats_left <= beats_left - 1'b1; end
-                else if (blk_r == nblk && !br_act && !r1_v && beats_left != 0) begin
-                    m_axis_tdata <= trl_word;
-                    m_axis_tvalid <= 1'b1; beats_left <= beats_left - 1'b1; trl_i <= trl_i + 1'b1;
-                end
-                if (beats_left == 0 && !q1_v && !q2_v && !q3_v && !br_act && !r1_v) os <= O_IDLE;
+            O_FDOUT: begin
+                // a complete record from fdq, one beat per cycle (read address this cycle, data next)
+                if (fo_rd) fo_left <= fo_left - 1'b1;
+                if (fo_v) begin m_axis_tdata <= fo_d; m_axis_tvalid <= 1'b1; end
+                if (fo_left == 0 && !fo_v) os <= O_IDLE;
             end
             O_RAWH0: begin
                 m_axis_tdata <= {rm_sf[rm_rp], 8'hA5, 4'd2, 4'd0, 16'd64};
