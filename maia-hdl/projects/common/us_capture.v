@@ -52,6 +52,7 @@ module us_capture (
     reg        emit_drop;             // emitter: no room, the oldest record is dropped
     reg        st_taken;              // emitter: a STATUS record starts
     reg        fill_now;              // emitter: an idle fill beat
+    reg  [8:0] nsmp;                  // emitter: samples in the oldest closed buffer (registered)
     (* ASYNC_REG = "TRUE" *) reg [1:0] en_s = 2'b00;
     always @(posedge clk) en_s <= {en_s[0], enable};
     wire en = en_s[1];
@@ -201,6 +202,11 @@ module us_capture (
     reg [15:0] bk_seq [0:3];
     reg [31:0] bk_tsi [0:3];
     reg [31:0] bk_tsf [0:3];
+    reg [7:0]  bk_x [0:3];             // XOR of the stored sample bytes (for the header check byte)
+    reg        r_8;                    // the open buffer holds 8-bit samples
+    function [7:0] x4(input [31:0] v);
+        x4 = v[31:24] ^ v[23:16] ^ v[15:8] ^ v[7:0];
+    endfunction
     reg [1:0]  eb;                     // oldest closed buffer (emitter)
     reg [2:0]  bq_n;                   // closed buffers
     wire       bq_release;
@@ -215,11 +221,12 @@ module us_capture (
     reg [8:0]  r_n;
     reg        r_first;
     wire [31:0] dd = d_tsi - w_start;
-    wire        before = dd[31];
-    wire        inside = !dd[31] && (dd < w_len);
+    // the window comparison is registered (timing): ev = before_r / inside_r / dnz_r describe the current head sample
+    // and window; every action clears ev for a cycle
+    reg         before, inside, dnz, ev;
     // close the open buffer: hand it to the emitter
     wire        can_open = !r_open && (bq_n != 3'd4);
-    reg         wstate;                // 0: evaluate head sample, 1: one cycle after a change of window
+    wire        wstate = !ev;
     reg         close_now, close_last, push_now, open_now, drop_now;
     always @* begin
         close_now = 1'b0; close_last = 1'b0; push_now = 1'b0; open_now = 1'b0; drop_now = 1'b0;
@@ -240,17 +247,17 @@ module us_capture (
     always @(posedge clk) begin
         bk_we <= 1'b0;
         if (rst) begin
-            w_act <= 1'b0; r_open <= 1'b0; fb <= 2'd0; wstate <= 1'b0;
+            w_act <= 1'b0; r_open <= 1'b0; fb <= 2'd0; ev <= 1'b0;
             windows_dropped <= 32'd0; samples_dropped <= 32'd0;
         end else begin
-            wstate <= 1'b0;
+            ev <= (df_n != 6'd0) && !df_pop && !wf_pop && !w_end && !close_now;
+            before <= dd[31]; inside <= !dd[31] && (dd < w_len); dnz <= (dd != 32'd0);
             if (wf_pop) begin
                 w_act <= 1'b1; w_started <= 1'b0; w_late <= 1'b0; w_id <= wh[71:64]; w_start <= wh[63:32];
                 w_len <= wh[31:0]; w_seq <= 16'd0;
-                wstate <= 1'b1;
             end
             if (w_end) begin
-                w_act <= 1'b0; wstate <= 1'b1;
+                w_act <= 1'b0;
                 if (!w_started) windows_dropped <= windows_dropped + 1'b1;
             end
             if (close_now) begin
@@ -264,15 +271,18 @@ module us_capture (
                 r_open <= 1'b1; r_n <= 9'd1;
                 bk_we <= 1'b1; bk_wa <= {fb, 8'd0}; bk_wd <= d_iq;
                 bk_id[fb] <= w_id; bk_seq[fb] <= w_seq; bk_tsi[fb] <= d_tsi; bk_tsf[fb] <= d_tsf;
-                bk_fl[fb] <= {4'd0, f_8bit, (w_late || (!w_started && dd != 32'd0)), 1'b0, !w_started};
-                if (!w_started) begin w_started <= 1'b1; w_late <= (dd != 32'd0); end
+                bk_fl[fb] <= {4'd0, f_8bit, (w_late || (!w_started && dnz)), 1'b0, !w_started};
+                bk_x[fb] <= f_8bit ? (to8(d_iq[31:16]) ^ to8(d_iq[15:0])) : x4(d_iq);
+                r_8 <= f_8bit;
+                if (!w_started) begin w_started <= 1'b1; w_late <= dnz; end
             end
             if (push_now) begin
                 bk_we <= 1'b1; bk_wa <= {fb, r_n[7:0]}; bk_wd <= d_iq;
                 r_n <= r_n + 1'b1;
+                bk_x[fb] <= bk_x[fb] ^ (r_8 ? (to8(d_iq[31:16]) ^ to8(d_iq[15:0])) : x4(d_iq));
             end
             if (drop_now || sd_inc_df) samples_dropped <= samples_dropped + 1'b1;
-            if (emit_drop) samples_dropped <= samples_dropped + bk_n[eb] + (drop_now || sd_inc_df);
+            if (emit_drop) samples_dropped <= samples_dropped + nsmp + (drop_now || sd_inc_df);
         end
     end
     wire       bq_close = close_now;
@@ -331,8 +341,14 @@ module us_capture (
     reg [1:0]  e_k;                    // samples in the beat so far
     reg        e_8, e_has;
     reg [63:0] e_acc;
-    wire [8:0] nsmp = bk_n[eb];
-    wire       b8 = bk_fl[eb][3];
+    // the oldest buffer's header fields and room check, registered (timing); usable once meta_age == 2, i.e. two
+    // clocks after the buffer was closed or eb moved on
+    reg        b8;
+    reg  [7:0] smp_chk;
+    reg  [1:0] meta_age;
+    reg        room_rec;
+    wire       meta_ok = (meta_age == 2'd2);
+    wire [7:0] st_chk = x4(s_tsi) ^ x4(s_tsf) ^ x4(s_sent) ^ x4(s_und) ^ x4(s_fill) ^ x4(s_wdrop) ^ x4(s_sdrop) ^ x4(s_wfill);
     wire [1:0] pad = b8 ? (2'd0 - nsmp[1:0]) : {1'b0, nsmp[0]};   // zero samples padding the last beat
     wire [8:0] nbeats = 9'd1 + (b8 ? ((nsmp + 9'd3) >> 2) : ((nsmp + 9'd1) >> 1));
     wire [11:0] used = {1'b0, ofifo_count} + {7'd0, of_n} + 12'd8;
@@ -350,12 +366,20 @@ module us_capture (
         end
     endfunction
     always @* begin
-        emit_drop = (es == E_IDLE) && !st_pend && (bq_n != 3'd0) && !room(used, {1'b0, nbeats});
+        emit_drop = (es == E_IDLE) && !st_pend && (bq_n != 3'd0) && meta_ok && !room_rec;
         st_taken = (es == E_IDLE) && st_pend && room(used, 10'd5) && of_space;
         fill_now = (es == E_IDLE) && !st_pend && (bq_n == 3'd0) && r_fill != 32'd0 && fcnt >= r_fill &&
                    room(used, 10'd1) && of_space;
     end
     wire e_done = (es == E_PUT) && of_space && (e_left == 9'd0);
+    wire eb_move = emit_drop || e_done;
+    always @(posedge clk) begin
+        nsmp <= bk_n[eb]; b8 <= bk_fl[eb][3];
+        smp_chk <= bk_x[eb] ^ x4(bk_tsi[eb]) ^ x4(bk_tsf[eb]);
+        room_rec <= room(used, {1'b0, nbeats});
+        if (rst || close_now || eb_move) meta_age <= 2'd0;
+        else if (meta_age != 2'd2) meta_age <= meta_age + 1'b1;
+    end
     assign bq_release = emit_drop || e_done;
     always @(posedge clk) begin
         e_push <= 1'b0;
@@ -364,12 +388,12 @@ module us_capture (
         end else begin
             case (es)
             E_IDLE: if (st_taken) begin
-                e_push <= 1'b1; e_beat <= {32'd0, 8'hC5, 4'd2, 4'd0, 16'd4}; ecnt <= 3'd0; es <= E_ST;
+                e_push <= 1'b1; e_beat <= {32'd0, 8'hC5, 4'd2, 4'd0, st_chk, 8'd4}; ecnt <= 3'd0; es <= E_ST;
             end else if (emit_drop) begin
                 eb <= eb + 1'b1;
-            end else if (bq_n != 3'd0 && of_space) begin
+            end else if (bq_n != 3'd0 && meta_ok && of_space) begin
                 e_push <= 1'b1;
-                e_beat <= {bk_id[eb], bk_fl[eb][7:6], pad, bk_fl[eb][3:0], bk_seq[eb], 8'hC5, 4'd1, 4'd0, 7'd0, nbeats};
+                e_beat <= {bk_id[eb], bk_fl[eb][7:6], pad, bk_fl[eb][3:0], bk_seq[eb], 8'hC5, 4'd1, 4'd0, smp_chk, nbeats[7:0]};
                 e_left <= nsmp; e_idx <= 9'd0; e_8 <= b8; e_k <= 2'd0; e_acc <= 64'd0; e_has <= 1'b0;
                 es <= E_TS;
             end else if (fill_now) begin

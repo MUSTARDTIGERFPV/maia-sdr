@@ -6,7 +6,7 @@
 //   -> byte source: SYNC / PCR stamping, null packets on underrun, MPEG checksum in place of the sync byte
 //   -> 7-bit symbols -> RS(128,122) -> convolutional interleaver (I x J <= 128 x 4, BRAM) -> randomizer
 //   -> FEC frame (88 RS blocks + 40-bit sync trailer, bit serial) -> trellis coder + 256-QAM labels
-//   -> symbol FIFO -> root-raised-cosine x4 interpolator (105 taps, alpha 0.12) -> GAIN -> m_axis (DAC rate)
+//   -> symbol FIFO -> root-raised-cosine x4 interpolator (161 taps, alpha 0.12) -> GAIN -> m_axis (DAC rate)
 //
 // enable (DAC GPIO bit 11) = 0: s_axis passes to m_axis untouched (combinational) and everything here is held in
 // reset. The module also owns the CMTS timebase (ts 10.24 MHz NCO, 27 MHz PCR NCO, ADC sample count), stepped by
@@ -219,7 +219,12 @@ module j83b_mod (
             endcase
         end
     end
-    wire [6:0] imask = il_i[6:0] - 1'b1;   // I = 128 -> 127
+    reg  [6:0] imask;                  // I - 1 (registered: off the interleaver's critical path)
+    reg        go2;                    // go, one cycle later (imask valid)
+    always @(posedge clk) begin
+        imask <= il_i[6:0] - 1'b1;
+        go2 <= go && !rst;
+    end
 
     // ------------------------------------------------------------ byte source: packet reader, stamps, checksum
     reg        bs_valid;
@@ -399,10 +404,10 @@ module j83b_mod (
     reg         nvalid;
     reg  [6:0]  nsym;
     wire        n_take;
-    wire [6:0]  bb = cw & imask;
-    wire [8:0]  blen = bb * il_j;      // branch length b * J
+    reg  [6:0]  bb;                    // branch: cw mod I
+    reg  [8:0]  blen;                  // branch length b * J
     wire [8:0]  pcur = ptr[bb];
-    wire        q_go = go && qs == 2'd0 && (!nvalid || n_take) && (cw >= 7'd122 || ps_valid);
+    wire        q_go = go2 && qs == 2'd0 && (!nvalid || n_take) && (cw >= 7'd122 || ps_valid);
     assign pk_take = q_go && (cw < 7'd122);
     wire [6:0]  qdin = (cw < 7'd122) ? ps_sym : (cw < 7'd127) ? par0 : ext;
     wire [6:0]  fb = qdin ^ par0;
@@ -414,7 +419,7 @@ module j83b_mod (
             qs <= 2'd0; nvalid <= 1'b0; cw <= 7'd0; fk <= 14'd0;
             {par0, par1, par2, par3, par4, ext} <= 42'd0;
             {r0, r1, r2} <= {3{7'h7F}};
-            base <= 15'd0;
+            base <= 15'd0; bb <= 7'd0; blen <= 9'd0;
             if (!clr_done) begin
                 il_we <= 1'b1; il_a <= clr[14:0]; il_d <= 7'd0;
                 ptr[clr[6:0]] <= 9'd0;
@@ -444,6 +449,7 @@ module j83b_mod (
                     ptr[bb] <= (pcur + 1'b1 == blen) ? 9'd0 : pcur + 1'b1;
                 end
                 base <= (bnext == 7'd0) ? 15'd0 : base + {6'd0, blen};
+                bb <= bnext; blen <= bnext * il_j;
                 qs <= 2'd1;
             end
             2'd1: qs <= 2'd2;              // RAM access
@@ -586,12 +592,12 @@ module j83b_mod (
     end
 
     // ------------------------------------------------------------ RRC interpolator x4
-    // y[4n+p] = sum_{t=0..26} h[4t+p] * a[n-t], a = 2k - 15 per axis; 9 MAC lanes x 3 cycles per output sample.
+    // y[4n+p] = sum_{t=0..41} h[4t+p] * a[n-t], a = 2k - 15 per axis; 14 MAC lanes x 3 cycles per output sample.
     // out = sat16((y * GAIN + 2^19) >> 20). See src/fpga_model.rs (rrc_interp) for the bit-exact model.
     reg        primed;
     reg [8:0]  starve;                 // symbol FIFO was empty when the filter needed a symbol (debug)
-    reg signed [4:0] hi_ [0:26];
-    reg signed [4:0] hq_ [0:26];
+    reg signed [4:0] hi_ [0:41];
+    reg signed [4:0] hq_ [0:41];
     reg        rbusy;
     reg [1:0]  rp, rc;
     reg [4:0]  ocount;                 // output FIFO entries + reserved
@@ -607,11 +613,11 @@ module j83b_mod (
     always @(posedge clk) begin
         if (rst) begin
             primed <= 1'b0; rbusy <= 1'b0; starve <= 9'd0;
-            for (m = 0; m < 27; m = m + 1) begin hi_[m] <= 5'sd0; hq_[m] <= 5'sd0; end
+            for (m = 0; m < 42; m = m + 1) begin hi_[m] <= 5'sd0; hq_[m] <= 5'sd0; end
         end else begin
             if (go && sf_n >= 6'd16) primed <= 1'b1;
             if (sym_start) begin
-                for (m = 26; m > 0; m = m - 1) begin hi_[m] <= hi_[m - 1]; hq_[m] <= hq_[m - 1]; end
+                for (m = 41; m > 0; m = m - 1) begin hi_[m] <= hi_[m - 1]; hq_[m] <= hq_[m - 1]; end
                 hi_[0] <= ai; hq_[0] <= aq;
                 if (sf_n == 6'd0 && starve != 9'h1FF) starve <= starve + 1'b1;
                 rbusy <= 1'b1; rp <= 2'd0; rc <= 2'd0;
@@ -629,22 +635,22 @@ module j83b_mod (
     reg  s0_v, s0_first, s0_last;
     reg  s1_v, s1_first, s1_last;
     reg  s2_last;
-    reg  signed [17:0] cf [0:8];
-    reg  signed [4:0]  xi [0:8];
-    reg  signed [4:0]  xq [0:8];
-    reg  signed [22:0] pi_ [0:8];
-    reg  signed [22:0] pq_ [0:8];
-    reg  signed [27:0] ai_ [0:8];
-    reg  signed [27:0] aq_ [0:8];
-    wire signed [17:0] cfw [0:8];
+    reg  signed [17:0] cf [0:13];
+    reg  signed [4:0]  xi [0:13];
+    reg  signed [4:0]  xq [0:13];
+    reg  signed [22:0] pi_ [0:13];
+    reg  signed [22:0] pq_ [0:13];
+    reg  signed [27:0] ai_ [0:13];
+    reg  signed [27:0] aq_ [0:13];
+    wire signed [17:0] cfw [0:13];
     genvar L;
-    generate for (L = 0; L < 9; L = L + 1) begin : lane
-        wire [6:0] ca = {rc, 5'd0} + {rc, 2'd0} + L * 4 + {5'd0, rp};                       // 4*(9c+L)+p
+    generate for (L = 0; L < 14; L = L + 1) begin : lane
+        wire [7:0] ca = {rc, 6'd0} - {rc, 3'd0} + L * 4 + {6'd0, rp};                       // 4*(14c+L)+p
         j83b_rrc_coef u_c(.a(ca), .q(cfw[L]));
         always @(posedge clk) begin
             cf[L] <= cfw[L];
-            xi[L] <= hi_[9 * rc + L];
-            xq[L] <= hq_[9 * rc + L];
+            xi[L] <= hi_[14 * rc + L];
+            xq[L] <= hq_[14 * rc + L];
             pi_[L] <= cf[L] * xi[L];
             pq_[L] <= cf[L] * xq[L];
             if (s1_v) begin
@@ -653,8 +659,9 @@ module j83b_mod (
             end
         end
     end endgenerate
-    reg  s3_v, s4_v, s5_v, s6_v;
-    reg  signed [29:0] t0i, t1i, t2i, t0q, t1q, t2q;
+    reg  s3_v, s4_v, s4b_v, s5_v, s6_v;
+    reg  signed [29:0] ua_i, ub_i, ua_q, ub_q;
+    reg  signed [29:0] t0i, t1i, t2i, t3i, t4i, t0q, t1q, t2q, t3q, t4q;
     reg  signed [29:0] yi, yq;
     reg  signed [46:0] mi, mq;
     function [15:0] sat16(input signed [46:0] x);
@@ -669,17 +676,21 @@ module j83b_mod (
     reg  [31:0] osamp;
     always @(posedge clk) begin
         if (rst) begin
-            s0_v <= 1'b0; s1_v <= 1'b0; s2_last <= 1'b0; s3_v <= 1'b0; s4_v <= 1'b0; s5_v <= 1'b0; s6_v <= 1'b0;
+            s0_v <= 1'b0; s1_v <= 1'b0; s2_last <= 1'b0; s3_v <= 1'b0; s4_v <= 1'b0; s4b_v <= 1'b0; s5_v <= 1'b0; s6_v <= 1'b0;
         end else begin
             s0_v <= issue; s0_first <= (rc == 2'd0); s0_last <= (rc == 2'd2);
             s1_v <= s0_v; s1_first <= s0_first; s1_last <= s0_last;
             s2_last <= s1_v && s1_last;
             s3_v <= s2_last;
             t0i <= ai_[0] + ai_[1] + ai_[2]; t1i <= ai_[3] + ai_[4] + ai_[5]; t2i <= ai_[6] + ai_[7] + ai_[8];
+            t3i <= ai_[9] + ai_[10] + ai_[11]; t4i <= ai_[12] + ai_[13];
             t0q <= aq_[0] + aq_[1] + aq_[2]; t1q <= aq_[3] + aq_[4] + aq_[5]; t2q <= aq_[6] + aq_[7] + aq_[8];
+            t3q <= aq_[9] + aq_[10] + aq_[11]; t4q <= aq_[12] + aq_[13];
             s4_v <= s3_v;
-            yi <= t0i + t1i + t2i; yq <= t0q + t1q + t2q;
-            s5_v <= s4_v;
+            ua_i <= t0i + t1i + t2i; ub_i <= t3i + t4i; ua_q <= t0q + t1q + t2q; ub_q <= t3q + t4q;
+            s4b_v <= s4_v;
+            yi <= ua_i + ub_i; yq <= ua_q + ub_q;
+            s5_v <= s4b_v;
             mi <= yi * $signed({1'b0, r_gain}); mq <= yq * $signed({1'b0, r_gain});
             s6_v <= s5_v;
             osamp <= {sat16(mq), sat16(mi)};
