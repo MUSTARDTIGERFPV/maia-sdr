@@ -133,14 +133,18 @@ module lte_ul (
     wire       fm_pop;
 
     // rotation pipeline into the FFT input FIFO
-    wire        win_smp = smp && f_fd && in_win;
+    // FD on/off takes effect at a window start only: a frame cut in half would misalign every later xfft frame
+    // (seen on hardware when FD was switched on mid-stream)
+    reg         fd_on;
+    wire        fd_now = (in_win && m == 12'd0) ? f_fd : fd_on;
+    wire        win_smp = smp && fd_now && in_win;
     reg  [11:0] pa_j;                  // phase index (4096 per turn)
     reg         pa_v, pa_first, pa_last;
     reg  [15:0] pa_i, pa_q;
     always @(posedge clk) begin
         if (rst || tb_start) begin
             rx_cnt <= 32'd0; active <= 1'b0; sym <= 4'd0; t <= 12'd0; pos <= 15'd0; sf_cnt <= 32'd0; sf10 <= 4'd0;
-            raw_on <= 1'b0; rf_wp <= 9'd0; rm_wp <= 3'd0; fm_wp <= 2'd0; pa_v <= 1'b0;
+            raw_on <= 1'b0; rf_wp <= 9'd0; rm_wp <= 3'd0; fm_wp <= 2'd0; pa_v <= 1'b0; fd_on <= 1'b0;
             e_raw <= 16'd0;
             if (tb_start) active <= 1'b1;
         end else begin
@@ -157,6 +161,7 @@ module lte_ul (
                     end
                 end else if (raw_now) e_raw <= e_raw + 1'b1;
                 // FFT window
+                if (in_win && m == 12'd0) fd_on <= f_fd;
                 if (win_smp) begin
                     pa_v <= 1'b1; pa_i <= s_axis_tdata[15:0]; pa_q <= s_axis_tdata[31:16];
                     pa_first <= (m == 12'd0); pa_last <= (m == nfft - 1'b1);
