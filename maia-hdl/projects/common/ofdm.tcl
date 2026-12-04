@@ -23,7 +23,7 @@ ad_connect ofdm_en_slice/Dout ofdm_mod_0/enable
 ad_connect sys_cpu_clk    ofdm_mod_0/clk
 ad_connect sys_cpu_resetn ofdm_mod_0/resetn
 ad_connect sys_cpu_clk    ofdm_fft/aclk
-ad_connect sys_cpu_resetn ofdm_fft/aresetn
+ad_connect ofdm_mod_0/fft_aresetn ofdm_fft/aresetn
 
 puts "ofdm_mod_0 interfaces: [get_bd_intf_pins ofdm_mod_0/*]"
 ad_connect dma_domain_fifo/M_AXIS ofdm_mod_0/s_axis
