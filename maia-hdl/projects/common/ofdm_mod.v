@@ -25,7 +25,7 @@
 // Resources: template RAM 16384 x 32, slot RAM 2 x 1024 x 32 (ping-pong), constellation RAM 4 x 256 x 32.
 module ofdm_mod (
     (* X_INTERFACE_INFO = "xilinx.com:signal:clock:1.0 clk CLK" *)
-    (* X_INTERFACE_PARAMETER = "ASSOCIATED_BUSIF s_axis:m_axis:fft_cfg:fft_in:fft_out, ASSOCIATED_RESET resetn" *)
+    (* X_INTERFACE_PARAMETER = "ASSOCIATED_BUSIF s_axis:m_axis:fft_cfg:fft_in:fft_out, ASSOCIATED_RESET resetn:fft_aresetn" *)
     input             clk,
     (* X_INTERFACE_INFO = "xilinx.com:signal:reset:1.0 resetn RST" *)
     (* X_INTERFACE_PARAMETER = "POLARITY ACTIVE_LOW" *)
@@ -50,6 +50,8 @@ module ofdm_mod (
     input      [63:0] fft_out_tdata,   // {im[31:0], re[31:0]} (29-bit values, sign-extended)
     input             fft_out_tvalid,
     output            fft_out_tready,
+    (* X_INTERFACE_INFO = "xilinx.com:signal:reset:1.0 fft_aresetn RST" *)
+    (* X_INTERFACE_PARAMETER = "POLARITY ACTIVE_LOW" *)
     output reg        fft_aresetn,     // the xfft is held in reset while the module is disabled
     // LTE fronthaul: timebase and lte_ul configuration (all on clk)
     output reg        tb_start,        // one-cycle pulse: RUN
@@ -379,7 +381,30 @@ module ofdm_mod (
     reg        ob_v;
     wire       ob_free = !ob_v || m_axis_tready;
     wire       slot_free = !have_half || ob_free;          // the packer takes one sample this cycle
-    wire [31:0] fsamp = {sat(fft_out_tdata[63:32], shift), sat(fft_out_tdata[31:0], shift)};
+
+    // xfft output -> 8-entry FIFO. The core's tready is a registered "room for more": the timestamp logic below only
+    // pops this FIFO and never sits in the core's internal enable path (which fans out across the whole pipeline).
+    reg [63:0] xq_d [0:7];
+    reg [2:0]  xq_wp, xq_rp;
+    reg [3:0]  xq_n;
+    reg        xq_room;
+    wire       xq_push = fft_out_tvalid && fft_out_tready;
+    wire       xq_pop;
+    wire [3:0] xq_next = xq_n + xq_push - xq_pop;
+    always @(posedge clk) begin
+        if (rst) begin
+            xq_wp <= 3'd0; xq_rp <= 3'd0; xq_n <= 4'd0; xq_room <= 1'b0;
+        end else begin
+            if (xq_push) begin xq_d[xq_wp] <= fft_out_tdata; xq_wp <= xq_wp + 1'b1; end
+            if (xq_pop) xq_rp <= xq_rp + 1'b1;
+            xq_n <= xq_next;
+            xq_room <= (xq_next <= 4'd5);  // a push needs n <= 5 now, so n stays <= 6 < 8 after the lag cycle
+        end
+    end
+    assign fft_out_tready = en && xq_room;
+    wire        xv = (xq_n != 4'd0);
+    wire [63:0] xd = xq_d[xq_rp];
+    wire [31:0] fsamp = {sat(xd[63:32], shift), sat(xd[31:0], shift)};
 
     // timing state
     reg [31:0] tx_cnt;                 // samples handed to the packer since RUN
@@ -391,15 +416,15 @@ module ofdm_mod (
     wire signed [31:0] dts = hts - tx_cnt;
     wire signed [31:0] lead = tx_cnt - rx_cnt;
     wire       tmode = timed && tb_run;
-    wire       late = tmode && fft_out_tvalid && (dts < 0) && !tb_start;
+    wire       late = tmode && xv && (dts < 0) && !tb_start;
     wire       ontime = !tmode || (dts == 0);
     // emit the FFT sample / a zero this cycle. Nothing goes out in the RUN cycle itself: tx_cnt restarts at 0 there,
     // and a sample emitted then would not be counted (found in simulation: everything came out one sample late).
-    wire       take = fft_out_tvalid && !late && ontime && slot_free && !tb_start;
+    wire       take = xv && !late && ontime && slot_free && !tb_start;
     wire       zfill = tmode && slot_free && !take && !late && !tb_start &&
-                       ((fft_out_tvalid && dts > 0) || (!fft_out_tvalid && lead < $signed({16'd0, starve_thr})));
+                       ((xv && dts > 0) || (!xv && lead < $signed({16'd0, starve_thr})));
     wire       consume = take || late;
-    assign fft_out_tready = en && !tb_start && (late || (ontime && slot_free));
+    assign xq_pop = consume;
     assign mq_pop = consume && fstart;
     wire       emit = take || zfill;
     wire [31:0] esamp = take ? fsamp : 32'd0;
@@ -434,7 +459,7 @@ module ofdm_mod (
                 if (late) dl_late <= dl_late + 1'b1;
                 // only once samples have flowed, and while a frame is on its way: the start-up and idle gaps are not
                 // underruns
-                if (zfill && !fft_out_tvalid && seen && (!fstart || mq_wp != mq_rp)) dl_starve <= dl_starve + 1'b1;
+                if (zfill && !xv && seen && (!fstart || mq_wp != mq_rp)) dl_starve <= dl_starve + 1'b1;
             end
         end
     end

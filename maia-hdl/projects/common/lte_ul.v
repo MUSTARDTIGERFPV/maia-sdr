@@ -17,7 +17,7 @@
 // samples come in at the AD9361 rate through a clock-crossing FIFO, records go out through another one.
 module lte_ul (
     (* X_INTERFACE_INFO = "xilinx.com:signal:clock:1.0 clk CLK" *)
-    (* X_INTERFACE_PARAMETER = "ASSOCIATED_BUSIF s_axis:m_axis:fft_cfg:fft_in:fft_out, ASSOCIATED_RESET resetn" *)
+    (* X_INTERFACE_PARAMETER = "ASSOCIATED_BUSIF s_axis:m_axis:fft_cfg:fft_in:fft_out, ASSOCIATED_RESET resetn:fft_aresetn" *)
     input             clk,
     (* X_INTERFACE_INFO = "xilinx.com:signal:reset:1.0 resetn RST" *)
     (* X_INTERFACE_PARAMETER = "POLARITY ACTIVE_LOW" *)
@@ -52,6 +52,8 @@ module lte_ul (
     input      [63:0] fft_out_tdata,   // {im[31:0], re[31:0]} (28-bit values, sign-extended)
     input             fft_out_tvalid,
     output            fft_out_tready,
+    (* X_INTERFACE_INFO = "xilinx.com:signal:reset:1.0 fft_aresetn RST" *)
+    (* X_INTERFACE_PARAMETER = "POLARITY ACTIVE_LOW" *)
     output reg        fft_aresetn      // the xfft is reset with the module and at every RUN
 );
     localparam OFIFO_DEPTH = 1024;
@@ -348,14 +350,19 @@ module lte_ul (
     function [15:0] quant(input signed [24:0] x, input [4:0] e, input m8);
         reg signed [25:0] r;
         begin
-            r = (e == 5'd0) ? {x[24], x} : (($signed({x[24], x}) + (26'sd1 <<< (e - 1'b1))) >>> e);
+            // both arms signed: an unsigned arm makes the whole ?: unsigned and >>> a logical shift (simulation)
+            r = (e == 5'd0) ? $signed({x[24], x}) : (($signed({x[24], x}) + (26'sd1 <<< (e - 1'b1))) >>> e);
             if (m8) quant = (r > 26'sd127) ? 16'h007F : (r < -26'sd128) ? 16'hFF80 : {{8{r[7]}}, r[7:0]};
             else    quant = (r > 26'sd32767) ? 16'h7FFF : (r < -26'sd32768) ? 16'h8000 : r[15:0];
         end
     endfunction
     wire [4:0]  rd_addr = {br_bank, 4'd0} + br_i;
-    wire [15:0] qre = quant(bk_re[rd_addr], be_exp, f_m8);
-    wire [15:0] qim = quant(bk_im[rd_addr], be_exp, f_m8);
+    // r1: the bin read from its bank (registered, for timing), r2: quantised and packed
+    reg         r1_v;
+    reg  signed [24:0] r1_re, r1_im;
+    reg  [4:0]  r1_e;
+    wire [15:0] qre = quant(r1_re, r1_e, f_m8);
+    wire [15:0] qim = quant(r1_im, r1_e, f_m8);
     // packer: 8-bit mode 4 bins/beat ({Q,I} bytes), 16-bit mode 2 bins/beat ({Q,I} halfwords)
     reg  [63:0] pk;
     reg  [1:0]  pk_n;
@@ -363,13 +370,11 @@ module lte_ul (
     reg  [63:0] pk_out;
     always @(posedge clk) begin
         pk_v <= 1'b0;
+        r1_v <= 1'b0;
         if (rst || tb_start || os == O_IDLE) begin
             br_act <= 1'b0; br_bank <= 1'b0; br_i <= 4'd0; blk_r <= 8'd0; pk_n <= 2'd0;
         end else begin
-            if (blk_done && !br_act) begin
-                br_act <= 1'b1; br_bank <= bw_bank; br_i <= 4'd0; be_exp <= blk_exp;
-            end else if (br_act) begin
-                // pack
+            if (r1_v) begin
                 if (f_m8) begin
                     pk[{pk_n, 4'd0} +: 16] <= {qim[7:0], qre[7:0]};
                     pk_n <= pk_n + 1'b1;
@@ -379,6 +384,11 @@ module lte_ul (
                     pk_n <= {1'b0, !pk_n[0]};
                     if (pk_n[0]) begin pk_v <= 1'b1; pk_out <= {qim, qre, pk[31:0]}; end
                 end
+            end
+            if (blk_done && !br_act) begin
+                br_act <= 1'b1; br_bank <= bw_bank; br_i <= 4'd0; be_exp <= blk_exp;
+            end else if (br_act) begin
+                r1_v <= 1'b1; r1_re <= bk_re[rd_addr]; r1_im <= bk_im[rd_addr]; r1_e <= be_exp;
                 if (br_i == 4'd11) begin
                     blk_r <= blk_r + 1'b1;
                     // a block that completed while this one was being read starts right away
@@ -439,11 +449,11 @@ module lte_ul (
             O_FD: begin
                 // payload beats from the packer, then the exponent trailer once every block is out
                 if (pk_v) begin m_axis_tdata <= pk_out; m_axis_tvalid <= 1'b1; beats_left <= beats_left - 1'b1; end
-                else if (blk_r == nblk && !br_act && beats_left != 0) begin
+                else if (blk_r == nblk && !br_act && !r1_v && beats_left != 0) begin
                     m_axis_tdata <= trl_word;
                     m_axis_tvalid <= 1'b1; beats_left <= beats_left - 1'b1; trl_i <= trl_i + 1'b1;
                 end
-                if (beats_left == 0 && !q1_v && !q2_v && !q3_v && !br_act) os <= O_IDLE;
+                if (beats_left == 0 && !q1_v && !q2_v && !q3_v && !br_act && !r1_v) os <= O_IDLE;
             end
             O_RAWH0: begin
                 m_axis_tdata <= {rm_sf[rm_rp], 8'hA5, 4'd2, 4'd0, 16'd64};
