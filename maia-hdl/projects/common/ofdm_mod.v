@@ -421,8 +421,12 @@ module ofdm_mod (
     // emit the FFT sample / a zero this cycle. Nothing goes out in the RUN cycle itself: tx_cnt restarts at 0 there,
     // and a sample emitted then would not be counted (found in simulation: everything came out one sample late).
     wire       take = xv && !late && ontime && slot_free && !tb_start;
-    wire       zfill = tmode && slot_free && !take && !late && !tb_start &&
-                       ((xv && dts > 0) || (!xv && lead < $signed({16'd0, starve_thr})));
+    // Normally drain late symbols without emitting so cur_ts catches up to tx_cnt; only zero-fill during
+    // late drain if lead drops below 8 samples (below starve_thr=24) so the AD9361 DAC FIFO can never underflow and slip timing.
+    wire       zfill = tmode && slot_free && !take && !tb_start &&
+                       ((xv && !late && dts > 0) ||
+                        (!xv && lead < $signed({16'd0, starve_thr})) ||
+                        (late && lead < $signed(32'd8)));
     wire       consume = take || late;
     assign xq_pop = consume;
     assign mq_pop = consume && fstart;
