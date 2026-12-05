@@ -1,4 +1,4 @@
-# rxdec.tcl - ADI's fixed x8 FIR decimator on RX1 (I and Q), as in ADI's Pluto firmware. The alternative to
+# rxdec.tcl - ADI's fixed x8 FIR decimator on RX1 (I and Q), as in ADI's Pluto firmware, plus x2 (rx_dec_gain.v). The alternative to
 # maiafirtoiq.tcl (maia's DDC) for the IIO /8 path: ADC GPIO bit 0 (axi_ad9361 0xBC, `adi,axi-decimation-core-
 # available`) selects decimated (1) or full-rate (0) samples. Source it instead of maia.tcl + maiafirtoiq.tcl, then
 # cs12_cs8.tcl with the rx_* source variables set below.
@@ -15,6 +15,16 @@ ad_disconnect util_ad9361_adc_fifo/dout_enable_1 util_ad9361_adc_pack/enable_1
 ad_add_decimation_filter "rx_fir_decimator" 8 2 1 {61.44} {61.44} \
                          "$ad_hdl_dir/library/util_fir_int/coefile_int.coe"
 ad_connect util_ad9361_divclk/clk_out rx_fir_decimator/aclk
+
+# x2 with saturation after each FIR (ADI's coefficients give the decimator a gain of 0.5, -6.02 dB), before the
+# bypass mux, so /8 and full rate read the same level
+add_files -norecurse $::tezuka_hdl_dir/common/rx_dec_gain.v
+for {set i 0} {$i < 2} {incr i} {
+  delete_bd_objs [get_bd_nets -of_objects [get_bd_pins rx_fir_decimator/out_mux_$i/data_in_1]]
+  create_bd_cell -type module -reference rx_dec_gain rx_fir_decimator/dec_gain_$i
+  connect_bd_net [get_bd_pins rx_fir_decimator/fir_decimation_$i/m_axis_data_tdata]     [get_bd_pins rx_fir_decimator/dec_gain_$i/din]
+  connect_bd_net [get_bd_pins rx_fir_decimator/dec_gain_$i/dout] [get_bd_pins rx_fir_decimator/out_mux_$i/data_in_1]
+}
 
 ad_ip_instance xlslice decim_slice
 ad_ip_parameter decim_slice CONFIG.DIN_WIDTH 32
