@@ -1,11 +1,12 @@
 set -e
-source /tools/Xilinx/Vivado/2023.2/settings64.sh >/dev/null
+source ${VIVADO_DIR:-/tools/Xilinx/Vivado/2023.2}/settings64.sh >/dev/null
 SP=$(cd "$(dirname "$0")" && pwd)
-P=/opt/build/maia-slot/maia-hdl/projects
+P=$(cd "$SP/../../.." && pwd)
+T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 X=$XILINX_VIVADO/data/ip/xpm
 run() {
   name=$1; shift
-  rm -rf /opt/build/slotsim/$name; mkdir -p /opt/build/slotsim/$name; cd /opt/build/slotsim/$name
+  mkdir "$T/$name"; cd "$T/$name"
   cp $SP/slot_shell_tb.v $SP/slot_tb_rpwires.vh $SP/slot_tb_rpinst.vh .
   sed -i 's/\r$//' *.v *.vh
   xvlog -sv $X/xpm_cdc/hdl/xpm_cdc.sv $X/xpm_memory/hdl/xpm_memory.sv $X/xpm_fifo/hdl/xpm_fifo.sv > /dev/null
@@ -14,6 +15,6 @@ run() {
   xsim tb -R | grep -E "ok |FAIL|DONE|adc_cnt|RX DMA|Fatal|ERROR"
 }
 echo "=== blank"
-run blank -d "EXP_ID=32'h0" -d "EXP_TO=32'd2" -d "EXP_IDREG=32'h0" -d "EXP_B8=32'h534C4F54" -d "EXP_STATUS=0" $P/common/slot/modules/rm_blank.v
+run blank -d "EXP_ID=32'h0" -d "EXP_TO=32'd3" -d "EXP_IDREG=32'h0" -d "EXP_B8=32'h534C4F54" -d "EXP_STATUS=0" $P/common/slot/modules/rm_blank.v
 echo "=== docsis"
 run docsis -d "EXP_ID=32'hD0C51501" -d "EXP_TO=32'd0" -d "EXP_IDREG=32'hD0C51501" -d "EXP_B8=32'hD0C51501" -d "EXP_STATUS=3" $P/common/slot/modules/rm_docsis.v $P/common/j83b_mod.v $P/common/j83b_rom.v $P/common/us_capture.v

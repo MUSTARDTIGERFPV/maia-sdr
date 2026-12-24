@@ -6,7 +6,7 @@
 #   run_slot.sh bins [rpb|rpa] fpga_manager images (.bit.bin) of everything in slot_out/<pblock>/
 #   run_slot.sh all  [rpb|rpa] the four in order
 set -e
-source /tools/Xilinx/Vivado/2023.2/settings64.sh
+source ${VIVADO_DIR:-/tools/Xilinx/Vivado/2023.2}/settings64.sh
 cd "$(dirname "$(readlink -f "$0")")"
 export PROJECT_NAME=plutoskyr2
 mkdir -p slot_out
