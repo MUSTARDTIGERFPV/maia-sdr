@@ -3,7 +3,7 @@
 // Every module for the slot is `module slot_rm (`include "slot_socket_ports.vh");`, and the shell's black-box
 // stub is the same. This file is the contract: a shell may change what it connects to these ports, a module may
 // change how it uses them, but neither may change a name, width, direction or meaning without bumping the socket
-// interface version. See SOCKET.md in plutosky-modules for the meaning of each port and what shell v1 ties off.
+// interface version. See ../../tezuka_slot/SOCKET.md for the meaning of each port and what shell v1 ties off.
 //
 // Directions are as the module sees them. Unless noted, everything is synchronous to `clk`.
 

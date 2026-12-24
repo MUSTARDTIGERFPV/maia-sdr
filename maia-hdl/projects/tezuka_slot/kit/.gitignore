@@ -1,0 +1,6 @@
+shell/
+build/
+!*.v
+.Xil/
+*.log
+*.jou
